@@ -10,6 +10,11 @@
 // This header define common patterns/codes that will be included in all arch-sepcific
 // codes for unicorns purposes.
 
+#include "exec/exec-all.h"
+static void ngvm_rearm_writes(struct uc_struct *uc, uint64_t addr, uint64_t length)
+{
+    tlb_reset_dirty_by_vaddr(uc->cpu, addr, length);
+}
 void vm_start(struct uc_struct*);
 void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size);
 bool unicorn_fill_tlb(CPUState *cs, vaddr address, int size,
@@ -202,6 +207,7 @@ static inline void uc_common_init(struct uc_struct* uc)
     uc->readonly_mem = memory_region_set_readonly;
     uc->target_page = target_page_init;
     uc->softfloat_initialize = softfloat_init;
+    uc->ngvm_rearm_writes = ngvm_rearm_writes;
     uc->tcg_flush_tlb = tcg_flush_softmmu_tlb;
     uc->memory_map_io = memory_map_io;
     uc->set_tlb = uc_set_tlb;

@@ -2776,7 +2776,21 @@ void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx)
         TCGv_ptr ptr;
 
         ptr = tcg_temp_new_ptr(tcg_ctx);
-        gen_helper_lookup_tb_ptr(tcg_ctx, ptr, tcg_ctx->cpu_env);
+#ifdef TARGET_ARM
+        if (tcg_ctx->uc->ngvm_known_hit && tcg_ctx->uc->cpu_model == UC_CPU_ARM_TI925T) {
+            unsigned bits = tcg_ctx->uc->init_target_page->bits;
+            if (bits == 10) {
+                gen_helper_ngvm_lookup_1k(tcg_ctx, ptr, tcg_ctx->cpu_env);
+            } else if (bits == 12) {
+                gen_helper_ngvm_lookup_4k(tcg_ctx, ptr, tcg_ctx->cpu_env);
+            } else {
+                gen_helper_ngvm_known_lookup(tcg_ctx, ptr, tcg_ctx->cpu_env);
+            }
+        } else
+#endif
+        {
+            gen_helper_lookup_tb_ptr(tcg_ctx, ptr, tcg_ctx->cpu_env);
+        }
         tcg_gen_op1i(tcg_ctx, INDEX_op_goto_ptr, tcgv_ptr_arg(tcg_ctx, ptr));
         tcg_temp_free_ptr(tcg_ctx, ptr);
 #else
@@ -2859,6 +2873,12 @@ void check_exit_request(TCGContext *tcg_ctx)
         return;
     }
 
+#if defined(TARGET_ARM) && defined(__aarch64__)
+    if (tcg_ctx->uc->ngvm_short_poll && tcg_ctx->delay_slot_flag == NULL) {
+        gen_helper_ngvm_memory_poll(tcg_ctx, tcg_ctx->cpu_env);
+        return;
+    }
+#endif
     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
     TCGv_i32 tmp = tcg_const_i32(tcg_ctx, 0);
     // Unicorn:
@@ -2867,7 +2887,9 @@ void check_exit_request(TCGContext *tcg_ctx)
     if (tcg_ctx->delay_slot_flag != NULL) {
         tcg_gen_mov_i32(tcg_ctx, tmp, tcg_ctx->delay_slot_flag);
     }
-    gen_helper_check_exit_request(tcg_ctx, puc, tmp);
+    TCGv_ptr no_tb = tcg_const_ptr(tcg_ctx, NULL);
+    gen_helper_check_exit_request(tcg_ctx, puc, tmp, no_tb);
+    tcg_temp_free_ptr(tcg_ctx, no_tb);
     tcg_temp_free_i32(tcg_ctx, tmp);
     tcg_temp_free_ptr(tcg_ctx, puc);
 }

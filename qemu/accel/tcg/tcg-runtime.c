@@ -160,14 +160,120 @@ void *HELPER(lookup_tb_ptr)(CPUArchState *env)
     return tb->tc.ptr;
 }
 
+#ifdef TARGET_ARM
+static inline TranslationBlock *
+ngvm_ti925_lookup(CPUState *cpu, target_ulong *pc, target_ulong *cs_base,
+                     uint32_t *flags, uint32_t cf_mask)
+{
+    CPUArchState *env = (CPUArchState *)cpu->env_ptr;
+    TranslationBlock *tb;
+    uint32_t hash;
+
+    uint32_t f = env->hflags;
+    *pc = env->regs[15];
+    *cs_base = 0;
+    FIELD_DP32(f, TBFLAG_A32, VECLEN, env->vfp.vec_len, f);
+    FIELD_DP32(f, TBFLAG_A32, VECSTRIDE, env->vfp.vec_stride, f);
+    if (env->vfp.xregs[ARM_VFP_FPEXC] & (1u << 30)) {
+        FIELD_DP32(f, TBFLAG_A32, VFPEN, 1, f);
+    }
+    FIELD_DP32(f, TBFLAG_AM32, THUMB, env->thumb, f);
+    FIELD_DP32(f, TBFLAG_AM32, CONDEXEC, env->condexec_bits, f);
+    if (FIELD_EX32(f, TBFLAG_ANY, SS_ACTIVE) && (env->uncached_cpsr & PSTATE_SS)) {
+        FIELD_DP32(f, TBFLAG_ANY, PSTATE_SS, 1, f);
+    }
+    *flags = f;
+    hash = tb_jmp_cache_hash_func(env->uc, *pc);
+    tb = cpu->tb_jmp_cache[hash];
+
+    cf_mask &= ~CF_CLUSTER_MASK;
+    cf_mask |= ((uint32_t)cpu->cluster_index) << CF_CLUSTER_SHIFT;
+
+    if (likely(tb &&
+               tb->pc == *pc &&
+               tb->cs_base == *cs_base &&
+               tb->flags == *flags &&
+               tb->trace_vcpu_dstate == *cpu->trace_dstate &&
+               (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cf_mask)) {
+        return tb;
+    }
+    tb = tb_htable_lookup(cpu, *pc, *cs_base, *flags, cf_mask);
+    if (tb == NULL) {
+        return NULL;
+    }
+    cpu->tb_jmp_cache[hash] = tb;
+    return tb;
+}
+
+
+void *HELPER(ngvm_known_lookup)(CPUArchState *env)
+{
+    CPUState *cpu = env_cpu(env);
+    TranslationBlock *tb;
+    target_ulong cs_base, pc;
+    uint32_t flags;
+    struct uc_struct *uc = (struct uc_struct *)cpu->uc;
+
+    tb = ngvm_ti925_lookup(cpu, &pc, &cs_base, &flags, curr_cflags());
+    if (tb == NULL) {
+        return uc->tcg_ctx->code_gen_epilogue;
+    }
+    return tb->tc.ptr;
+}
+
+static __attribute__((noinline, cold)) void *ngvm_lookup_miss(CPUState *cpu,
+        target_ulong pc, uint32_t flags, unsigned cflags, unsigned index)
+{
+    TranslationBlock *tb = tb_htable_lookup(cpu, pc, 0, flags, cflags);
+    if (!tb) {
+        return cpu->uc->tcg_ctx->code_gen_epilogue;
+    }
+    cpu->tb_jmp_cache[index] = tb;
+    return tb->tc.ptr;
+}
+
+static inline __attribute__((always_inline)) void *ngvm_fixed_page_lookup(
+        CPUArchState *env, unsigned page_bits)
+{
+    CPUState *cpu = env_cpu(env);
+    target_ulong pc = env->regs[15];
+    unsigned index = tb_jmp_cache_index(pc, page_bits);
+    TranslationBlock *tb = cpu->tb_jmp_cache[index];
+    unsigned cflags = (curr_cflags() & ~CF_CLUSTER_MASK) |
+                      ((uint32_t)cpu->cluster_index << CF_CLUSTER_SHIFT);
+    uint32_t f = env->hflags;
+    FIELD_DP32(f, TBFLAG_A32, VECLEN, env->vfp.vec_len, f);
+    FIELD_DP32(f, TBFLAG_A32, VECSTRIDE, env->vfp.vec_stride, f);
+    if (env->vfp.xregs[ARM_VFP_FPEXC] & (1u << 30)) {
+        FIELD_DP32(f, TBFLAG_A32, VFPEN, 1, f);
+    }
+    FIELD_DP32(f, TBFLAG_AM32, THUMB, env->thumb, f);
+    FIELD_DP32(f, TBFLAG_AM32, CONDEXEC, env->condexec_bits, f);
+    if (FIELD_EX32(f, TBFLAG_ANY, SS_ACTIVE) && (env->uncached_cpsr & PSTATE_SS)) {
+        FIELD_DP32(f, TBFLAG_ANY, PSTATE_SS, 1, f);
+    }
+
+    if (likely(tb && tb->pc == pc && tb->cs_base == 0 && tb->flags == f &&
+               tb->trace_vcpu_dstate == *cpu->trace_dstate &&
+               (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cflags)) {
+        return tb->tc.ptr;
+    }
+    return ngvm_lookup_miss(cpu, pc, f, cflags, index);
+}
+
+void *HELPER(ngvm_lookup_1k)(CPUArchState *env) { return ngvm_fixed_page_lookup(env, 10); }
+void *HELPER(ngvm_lookup_4k)(CPUArchState *env) { return ngvm_fixed_page_lookup(env, 12); }
+
+#endif
+
 void HELPER(exit_atomic)(CPUArchState *env)
 {
     cpu_loop_exit_atomic(env_cpu(env), GETPC());
 }
 
-void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
-    uc_engine *uc = p;
-
+static inline __attribute__((always_inline)) void ngvm_finish_exit(
+        uc_engine *uc, uint32_t in_delay_slot, uintptr_t return_address)
+{
     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
         // There are stil something we have to before exiting to be compatible with previous behaviors
 
@@ -182,7 +288,28 @@ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
             uc->skip_sync_pc_on_exit = false;
             cpu_loop_exit(uc->cpu);
         } else {
-            cpu_loop_exit_restore(uc->cpu, GETPC());
+            cpu_loop_exit_restore(uc->cpu, return_address);
         }
     }
+}
+#ifdef TARGET_ARM
+void HELPER(ngvm_memory_poll)(CPUArchState *env)
+{
+    ngvm_finish_exit(env->uc, 0, GETPC());
+}
+#endif
+void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot, void *tb_ptr) {
+    uc_engine *uc = p;
+    if (tb_ptr && uc->ngvm_block_budget && uc->emu_count && !uc->stop_request) {
+        TranslationBlock *tb = tb_ptr;
+        if (uc->emu_counter >= uc->emu_count) {
+            CPU_GET_CLASS(uc->cpu)->synchronize_from_tb(uc->cpu, tb);
+            uc_emu_stop(uc);
+            uc->skip_sync_pc_on_exit = true;
+        } else {
+            uc->emu_counter += tb->icount;
+        }
+    }
+
+    ngvm_finish_exit(uc, in_delay_slot, GETPC());
 }

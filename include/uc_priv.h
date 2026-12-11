@@ -308,6 +308,7 @@ struct uc_struct {
     uc_target_page_init target_page;
     uc_softfloat_initialize softfloat_initialize;
     uc_tcg_flush_tlb tcg_flush_tlb;
+    void (*ngvm_rearm_writes)(struct uc_struct *, uint64_t, uint64_t);
     uc_invalidate_tb_t uc_invalidate_tb;
     uc_gen_tb_t uc_gen_tb;
     uc_tb_flush_t tb_flush;
@@ -364,6 +365,8 @@ struct uc_struct {
     int hooks_count[UC_HOOK_MAX];
 
     // hook to count number of instructions for uc_emu_start()
+    size_t ngvm_inline_limit;
+    bool ngvm_block_budget, ngvm_short_poll, ngvm_known_hit, ngvm_jit_clock;
     uc_hook count_hook;
 
     size_t emu_counter; // current counter of uc_emu_start()

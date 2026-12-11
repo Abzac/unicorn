@@ -1,3 +1,9 @@
+# Unicorn for NGVM on the RG35XXSP
+
+This fork of [Unicorn Engine 2.1.4](https://github.com/unicorn-engine/unicorn/tree/2.1.4) tunes ARM guest execution on the Allwinner H700's Cortex-A53. NGVM can budget instructions per translated block, shorten memory-access exit checks and reuse cached TI925T blocks more cheaply. The fast lookup keeps the original invalidation and execution-state checks. The SP uses the ARM target and enables the NGVM runtime options from its launcher.
+
+The source changes are present in this branch. See [the lookup regression check](tests/verify_ngvm_lookup.c). The upstream documentation follows.
+
 Unicorn Engine
 ==============
 

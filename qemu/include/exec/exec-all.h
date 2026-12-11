@@ -477,7 +477,7 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr addr,
 hwaddr memory_region_section_get_iotlb(CPUState *cpu,
                                        MemoryRegionSection *section);
 
-static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
+static inline bool uc_mem_hook_checked(struct uc_struct *uc, hwaddr paddr, bool check_fetch_prot)
 {
     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_UNMAPPED, paddr))
         return true;
@@ -487,7 +487,7 @@ static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
         return true;
     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_PROT, paddr))
         return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_PROT, paddr))
+    if (check_fetch_prot && HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_PROT, paddr))
         return true;
     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_AFTER, paddr))
         return true;
@@ -498,6 +498,11 @@ static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_WRITE_PROT, paddr))
         return true;
     return false;
+}
+
+static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
+{
+    return uc_mem_hook_checked(uc, paddr, true);
 }
 
 #endif

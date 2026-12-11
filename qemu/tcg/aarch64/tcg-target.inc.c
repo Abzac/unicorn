@@ -1335,7 +1335,7 @@ static inline void tcg_out_callr(TCGContext *s, TCGReg reg)
     tcg_out_insn(s, 3207, BLR, reg);
 }
 
-static inline void tcg_out_call(TCGContext *s, tcg_insn_unit *target)
+static inline void ngvm_plain_call(TCGContext *s, tcg_insn_unit *target)
 {
     ptrdiff_t offset = target - s->code_ptr;
     if (offset == sextract64(offset, 0, 26)) {
@@ -1344,6 +1344,72 @@ static inline void tcg_out_call(TCGContext *s, tcg_insn_unit *target)
         tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_TMP, (intptr_t)target);
         tcg_out_callr(s, TCG_REG_TMP);
     }
+}
+
+#ifdef TARGET_ARM
+extern void helper_check_exit_request_arm(void *, uint32_t, void *);
+/* AArch64 host, ARM guest. The register allocator treats this site as a
+ * normal helper call. x9..x11 are caller-saved and x0..x2 retain the
+ * original arguments if execution must take the regular exit helper. */
+static void ngvm_emit_exit_check(TCGContext *s, tcg_insn_unit *target)
+{
+    tcg_insn_unit *pending, *no_block, *stopping, *limit, *done;
+    intptr_t exit_offset = (intptr_t)&s->uc->cpu->icount_decr_ptr->u32 -
+                           (intptr_t)s->uc->cpu->env_ptr;
+    tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_X9, TCG_AREG0, exit_offset);
+    tcg_out_cmp(s, TCG_TYPE_I32, TCG_REG_X9, 0, true);
+    pending = s->code_ptr;
+    tcg_out_insn(s, 3202, B_C, TCG_COND_LT, 0);
+
+    /* A post-memory-access poll has no block budget to charge. */
+    no_block = s->code_ptr;
+    tcg_out_insn(s, 3201, CBZ, TCG_TYPE_I64, TCG_REG_X2, 0);
+    tcg_out_ldst(s, I3312_LDRB, TCG_REG_X9, TCG_REG_X0,
+                 offsetof(uc_engine, stop_request), 0);
+    stopping = s->code_ptr;
+    tcg_out_insn(s, 3201, CBNZ, TCG_TYPE_I32, TCG_REG_X9, 0);
+    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_X9, TCG_REG_X0, offsetof(uc_engine, emu_counter));
+    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_X10, TCG_REG_X0, offsetof(uc_engine, ngvm_inline_limit));
+    tcg_out_cmp(s, TCG_TYPE_I64, TCG_REG_X9, TCG_REG_X10, false);
+    limit = s->code_ptr;
+    tcg_out_insn(s, 3202, B_C, TCG_COND_GEU, 0);
+    tcg_out_ldst(s, I3312_LDRH, TCG_REG_X11, TCG_REG_X2, offsetof(TranslationBlock, icount), 1);
+    tcg_out_insn(s, 3502, ADD, TCG_TYPE_I64, TCG_REG_X9, TCG_REG_X9, TCG_REG_X11);
+    tcg_out_st(s, TCG_TYPE_I64, TCG_REG_X9, TCG_REG_X0, offsetof(uc_engine, emu_counter));
+    done = s->code_ptr;
+    tcg_out_insn(s, 3206, B, 0);
+
+    if (!reloc_pc19(pending, s->code_ptr) || !reloc_pc19(stopping, s->code_ptr) ||
+        !reloc_pc19(limit, s->code_ptr)) {
+        tcg_abort();
+    }
+    ngvm_plain_call(s, target);
+    if (!reloc_pc19(no_block, s->code_ptr) || !reloc_pc26(done, s->code_ptr)) {
+        tcg_abort();
+    }
+}
+
+#endif
+static inline void tcg_out_call(TCGContext *s, tcg_insn_unit *target) {
+#ifdef TARGET_ARM
+    extern void helper_ngvm_memory_poll(CPUArchState *);
+    if (target == (tcg_insn_unit *)helper_ngvm_memory_poll) {
+        intptr_t off = (intptr_t)&s->uc->cpu->icount_decr_ptr->u32 - (intptr_t)s->uc->cpu->env_ptr;
+        tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_X9, TCG_AREG0, off);
+        tcg_insn_unit *branch = s->code_ptr;
+        tcg_out32(s, 0); /* TBZ W9, #31, done; the signed counter requests exit when negative. */
+        ngvm_plain_call(s, target);
+        ptrdiff_t words = s->code_ptr - branch;
+        if (words <= 0 || words >= 8192) tcg_abort();
+        *branch = 0x36f80000u | ((uint32_t)words << 5) | TCG_REG_X9;
+        return;
+    }
+    if (target == (tcg_insn_unit *)helper_check_exit_request_arm) {
+        ngvm_emit_exit_check(s, target);
+        return;
+    }
+#endif
+    ngvm_plain_call(s, target);
 }
 
 void tb_target_set_jmp_target(uintptr_t tc_ptr, uintptr_t jmp_addr,

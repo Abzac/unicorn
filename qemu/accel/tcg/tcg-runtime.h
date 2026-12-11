@@ -25,6 +25,12 @@ DEF_HELPER_FLAGS_1(ctpop_i32, TCG_CALL_NO_RWG_SE, i32, i32)
 DEF_HELPER_FLAGS_1(ctpop_i64, TCG_CALL_NO_RWG_SE, i64, i64)
 
 DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, ptr, env)
+#ifdef TARGET_ARM
+DEF_HELPER_FLAGS_1(ngvm_known_lookup, TCG_CALL_NO_WG_SE, ptr, env)
+DEF_HELPER_FLAGS_1(ngvm_lookup_1k, TCG_CALL_NO_WG_SE, ptr, env)
+DEF_HELPER_FLAGS_1(ngvm_lookup_4k, TCG_CALL_NO_WG_SE, ptr, env)
+DEF_HELPER_1(ngvm_memory_poll, void, env)
+#endif
 
 DEF_HELPER_FLAGS_1(exit_atomic, TCG_CALL_NO_WG, noreturn, env)
 
@@ -260,4 +266,4 @@ DEF_HELPER_FLAGS_4(gvec_leu64, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
 
 DEF_HELPER_FLAGS_5(gvec_bitsel, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, ptr, i32)
 
-DEF_HELPER_2(check_exit_request, void, ptr, i32)
+DEF_HELPER_3(check_exit_request, void, ptr, i32, ptr)

@@ -39,12 +39,17 @@ static inline unsigned int tb_jmp_cache_hash_page(struct uc_struct *uc, target_u
     return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
 }
 
-static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
+static inline unsigned int tb_jmp_cache_index(target_ulong pc, unsigned page_bits)
 {
     target_ulong tmp;
-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
-    return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+    tmp = pc ^ (pc >> (page_bits - TB_JMP_PAGE_BITS));
+    return (((tmp >> (page_bits - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
            | (tmp & TB_JMP_ADDR_MASK));
+}
+
+static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
+{
+    return tb_jmp_cache_index(pc, TARGET_PAGE_BITS);
 }
 
 static inline

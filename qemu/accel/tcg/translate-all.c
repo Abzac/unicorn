@@ -1690,7 +1690,7 @@ tb_link_page(struct uc_struct *uc, TranslationBlock *tb, tb_page_addr_t phys_pc,
 }
 
 /* Called with mmap_lock held for user mode emulation.  */
-TranslationBlock *tb_gen_code(CPUState *cpu,
+static TranslationBlock *ngvm_generate_block(CPUState *cpu,
                               target_ulong pc, target_ulong cs_base,
                               uint32_t flags, int cflags)
 {
@@ -1860,6 +1860,34 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     tcg_tb_insert(tcg_ctx, tb);
     return tb;
 }
+/* Clock only separate diagnostic runs. Nonlocal exits omit incomplete translations. */
+static unsigned long long jit_totals[4], jit_at_warmup[4];
+static unsigned jit_snapshots;
+__attribute__((visibility("default"))) void ngvm_cost_snapshot(unsigned long long *dst)
+{
+    memset(dst, 0, 16 * sizeof *dst);
+    memcpy(dst, jit_totals, sizeof jit_totals);
+    if (!jit_snapshots++) memcpy(jit_at_warmup, jit_totals, sizeof jit_totals);
+    else memcpy(dst+4, jit_at_warmup, sizeof jit_at_warmup);
+}
+static uint64_t ngvm_thread_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+TranslationBlock *tb_gen_code(CPUState *cpu,
+                              target_ulong pc, target_ulong cs_base,
+                              uint32_t flags, int cflags)
+{
+    if (!cpu->uc->ngvm_jit_clock) return ngvm_generate_block(cpu, pc, cs_base, flags, cflags);
+    uint64_t start = ngvm_thread_ns();
+    TranslationBlock *tb = ngvm_generate_block(cpu, pc, cs_base, flags, cflags);
+    jit_totals[0]++;
+    jit_totals[1] += ngvm_thread_ns() - start;
+    if (tb) { jit_totals[2] += tb->icount; jit_totals[3] += tb->tc.size; }
+    return tb;
+}
+
 
 /*
  * @p must be non-NULL.

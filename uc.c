@@ -483,6 +483,9 @@ uc_err uc_open(uc_arch arch, uc_mode mode, uc_engine **result)
         }
 
         uc->init_done = false;
+        uc->ngvm_short_poll = getenv("ROAD_SHORT_POLL") != NULL;
+        uc->ngvm_known_hit = getenv("ROAD_KNOWN_HIT") != NULL;
+        uc->ngvm_jit_clock = getenv("ROAD_JIT_CLOCK") != NULL;
         uc->cpu_model = INT_MAX; // INT_MAX means the default cpu model.
 
         *result = uc;
@@ -1190,6 +1193,8 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     uc->stop_request = false;
 
     uc->emu_count = count;
+    uc->ngvm_block_budget = getenv("NGVM_BLOCK_BUDGET") != NULL;
+    uc->ngvm_inline_limit = uc->ngvm_block_budget ? count : 0;
     // remove count hook if counting isn't necessary
     if (count <= 0 && uc->count_hook != 0) {
         uc_hook_del(uc, uc->count_hook);
@@ -1199,7 +1204,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
         uc->tb_flush(uc);
     }
     // set up count hook to count instructions.
-    if (count > 0 && uc->count_hook == 0) {
+    if (count > 0 && uc->count_hook == 0 && !uc->ngvm_block_budget) {
         uc_err err;
         // callback to count instructions must be run before everything else,
         // so instead of appending, we must insert the hook at the begin
@@ -1773,6 +1778,9 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
             }
 
             mr = uc->memory_mapping(uc, addr);
+            if (!(mr->perms & UC_PROT_EXEC) && (perms & UC_PROT_EXEC)) {
+                uc->ngvm_rearm_writes(uc, addr, len);
+            }
             // will this remove EXEC permission?
             if (((mr->perms & UC_PROT_EXEC) != 0) &&
                 ((perms & UC_PROT_EXEC) == 0)) {

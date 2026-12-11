@@ -1203,14 +1203,16 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
         page_collection_unlock(pages);
     }
 
+    bool writable_data = mr && mr->ram &&
+        (mr->perms & (UC_PROT_WRITE | UC_PROT_EXEC)) == UC_PROT_WRITE;
     /* For exec pages, this is cleared in tb_gen_code. */
     // If we:
     // - have memory hooks installed
     // - or doing snapshot
     // , then never clean the tlb
     if (!(!mr || (tlbe->addr_write != -1 && mr->priority < cpu->uc->snapshot_level)) &&
-            !(tlbe->addr_code != -1) &&
-            !uc_mem_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
+            (tlbe->addr_code == -1 || writable_data) &&
+            !uc_mem_hook_checked(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK), !writable_data)) {
         tlb_set_dirty(cpu, mem_vaddr);
     }
 }
