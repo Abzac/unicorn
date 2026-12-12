@@ -1,0 +1,44 @@
+name: H700 ARM library
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ngage-h700]
+    paths:
+      - '.github/workflows/h700.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'qemu/**'
+      - 'uc.c'
+      - 'tests/verify_ngvm_lookup.c'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the shared library for Cortex-A53
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DUNICORN_ARCH=arm -DUNICORN_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_C_FLAGS="-O3 -mcpu=cortex-a53"
+          cmake --build build --parallel 3 --target unicorn
+          install -Dm755 build/libunicorn.so.2 dist/libunicorn.so.2
+          strip --strip-unneeded dist/libunicorn.so.2
+      - name: Verify the packaged library and cached ARM and Thumb jumps
+        run: |
+          readelf -h dist/libunicorn.so.2 | grep -E 'Machine: +AArch64'
+          readelf -d dist/libunicorn.so.2 | grep -F 'Library soname: [libunicorn.so.2]'
+          cc -Iinclude tests/verify_ngvm_lookup.c -Ldist -l:libunicorn.so.2 -o build/verify_ngvm_lookup
+          LD_LIBRARY_PATH="$PWD/dist" ROAD_KNOWN_HIT=1 ROAD_SHORT_POLL=1 build/verify_ngvm_lookup
+          (cd dist && sha256sum libunicorn.so.2 > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unicorn-h700-aarch64
+          path: dist/
+          if-no-files-found: error
